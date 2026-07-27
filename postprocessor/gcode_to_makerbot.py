@@ -33,6 +33,7 @@ import argparse
 import base64
 import json
 import math
+import os
 import re
 import struct
 import sys
@@ -400,6 +401,30 @@ def write_makerbot_file(output_path, commands, meta, thumbnails):
             zf.writestr(name, data)
 
 
+def _makerbot_path_for(gcode_path):
+    """Swap a ``.gcode`` suffix for ``.makerbot`` (append if not present)."""
+    if gcode_path.lower().endswith(".gcode"):
+        return gcode_path[: -len(".gcode")] + ".makerbot"
+    return gcode_path + ".makerbot"
+
+
+def resolve_output_path(gcode_path):
+    """Decide where to write the .makerbot when the user gave no explicit -o.
+
+    OrcaSlicer/PrusaSlicer run post-processing scripts on a *temporary* copy
+    of the gcode living in the system temp folder, and pass that temp path as
+    the argument. Writing a sibling file next to it drops the .makerbot in the
+    temp folder, where the user never finds it. The real export destination is
+    provided in the SLIC3R_PP_OUTPUT_NAME environment variable (for local
+    "File" output), so prefer that when it looks like a real path.
+    """
+    final_name = os.environ.get("SLIC3R_PP_OUTPUT_NAME")
+    host = os.environ.get("SLIC3R_PP_HOST", "File")
+    if final_name and (host == "File" or os.path.isabs(final_name)):
+        return _makerbot_path_for(final_name)
+    return _makerbot_path_for(gcode_path)
+
+
 def convert(gcode_path, output_path=None, material=None):
     with open(gcode_path, "r", errors="replace") as f:
         text = f.read()
@@ -410,10 +435,7 @@ def convert(gcode_path, output_path=None, material=None):
     thumbnails = build_thumbnails(text)
 
     if output_path is None:
-        if gcode_path.lower().endswith(".gcode"):
-            output_path = gcode_path[: -len(".gcode")] + ".makerbot"
-        else:
-            output_path = gcode_path + ".makerbot"
+        output_path = resolve_output_path(gcode_path)
 
     write_makerbot_file(output_path, commands, meta, thumbnails)
     return output_path, meta, stats
