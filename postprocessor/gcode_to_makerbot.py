@@ -17,7 +17,8 @@ Can also be run by hand:
 
 The .makerbot container format was reverse engineered from a file produced
 by MakerBot Print for a Replicator+ with a Smart Extruder+ (bot_type
-"replicator_b", tool_type "mk13"): a zip archive containing
+"replicator_b", tool_type "mk13"; the Tough Smart Extruder+ uses
+"mk13_impla", selectable with --extruder tough): a zip archive containing
 
     meta.json             - print/job metadata
     print.jsontoolpath     - JSON array of {"command": {...}} move/action objects
@@ -44,7 +45,20 @@ from uuid import uuid4
 # These match the values observed in a real MakerBot Print-generated
 # meta.json for this machine/extruder combination.
 BOT_TYPE = "replicator_b"
-TOOL_TYPE = "mk13"
+
+# Smart Extruder+ variants. MakerBot ships two Smart Extruder+ models; each
+# reports a distinct tool_type and pairs with a distinct material id:
+#   standard - tool_type "mk13",       material "pla"
+#   tough    - tool_type "mk13_impla", material "im-pla" (MakerBot Tough,
+#              i.e. impact-modified PLA), with a warmer build plane.
+# Values for the "tough" profile were taken from a real MakerBot Print
+# meta.json (see toughextruder.makerbot).
+EXTRUDER_PROFILES = {
+    "standard": {"tool_type": "mk13", "material": "pla", "build_plane_temperature": 28},
+    "tough": {"tool_type": "mk13_impla", "material": "im-pla", "build_plane_temperature": 40},
+}
+DEFAULT_EXTRUDER = "tough"
+
 BED_WIDTH_MM = 295.0
 BED_DEPTH_MM = 195.0
 BED_HEIGHT_MM = 165.0
@@ -324,8 +338,12 @@ def build_thumbnails(gcode_text):
     return thumbnails
 
 
-def build_meta_json(stats, total_commands, material_override=None):
-    material = (material_override or stats["material"] or "pla").lower()
+def build_meta_json(stats, total_commands, material_override=None, extruder=DEFAULT_EXTRUDER):
+    profile = EXTRUDER_PROFILES[extruder]
+    # The material id must match the extruder (im-pla goes with mk13_impla), so
+    # the profile's material wins over gcode-detected filament_type; an explicit
+    # --material override still takes precedence.
+    material = (material_override or profile["material"]).lower()
     density = stats["filament_density"] or FILAMENT_DENSITY_G_CM3.get(material, 1.24)
     diameter = stats["filament_diameter"]
     area_mm2 = math.pi * (diameter / 2.0) ** 2
@@ -346,7 +364,7 @@ def build_meta_json(stats, total_commands, material_override=None):
     return {
         "bot_type": BOT_TYPE,
         "platform_temperature": bed_temp,
-        "build_plane_temperature": 28,
+        "build_plane_temperature": profile["build_plane_temperature"],
         "commanded_duration_s": duration,
         "duration_s": duration,
         "extrusion_distance_mm": stats["extrusion_mm"],
@@ -359,8 +377,8 @@ def build_meta_json(stats, total_commands, material_override=None):
         "extruder_temperature": extruder_temp,
         "extruder_temperatures": [extruder_temp],
         "model_counts": [{"count": 1, "name": "instance0"}],
-        "tool_type": TOOL_TYPE,
-        "tool_types": [TOOL_TYPE],
+        "tool_type": profile["tool_type"],
+        "tool_types": [profile["tool_type"]],
         "version": "3.0.0",
         "preferences": {
             "instance0": {
@@ -425,13 +443,13 @@ def resolve_output_path(gcode_path):
     return _makerbot_path_for(gcode_path)
 
 
-def convert(gcode_path, output_path=None, material=None):
+def convert(gcode_path, output_path=None, material=None, extruder=DEFAULT_EXTRUDER):
     with open(gcode_path, "r", errors="replace") as f:
         text = f.read()
     lines = text.splitlines()
 
     commands, stats = convert_toolpath(lines)
-    meta = build_meta_json(stats, len(commands), material_override=material)
+    meta = build_meta_json(stats, len(commands), material_override=material, extruder=extruder)
     thumbnails = build_thumbnails(text)
 
     if output_path is None:
@@ -446,11 +464,15 @@ def main(argv):
     parser.add_argument("gcode", help="path to the sliced .gcode file (OrcaSlicer appends this automatically)")
     parser.add_argument("-o", "--output", help="output .makerbot path (default: alongside the gcode file)")
     parser.add_argument("--material", help="override detected filament material, e.g. pla, petg, abs")
+    parser.add_argument("--extruder", choices=sorted(EXTRUDER_PROFILES), default=DEFAULT_EXTRUDER,
+                        help=f"Smart Extruder+ variant (default: {DEFAULT_EXTRUDER}); "
+                             "'tough' = Tough Smart Extruder+ / MakerBot Tough (im-pla, mk13_impla)")
     args = parser.parse_args(argv)
 
-    output_path, meta, stats = convert(args.gcode, args.output, args.material)
+    output_path, meta, stats = convert(args.gcode, args.output, args.material, args.extruder)
     print(f"[gcode_to_makerbot] wrote {output_path} "
-          f"({meta['extrusion_mass_g']:.1f} g, {meta['duration_s']} s estimated)", file=sys.stderr)
+          f"({meta['tool_type']}/{meta['material']}, "
+          f"{meta['extrusion_mass_g']:.1f} g, {meta['duration_s']} s estimated)", file=sys.stderr)
 
 
 if __name__ == "__main__":
